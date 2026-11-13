@@ -38,6 +38,9 @@ local C = C_Container or {}
 local GetNumSlots = C.GetContainerNumSlots or GetContainerNumSlots
 local GetNumFreeSlots = C.GetContainerNumFreeSlots or GetContainerNumFreeSlots
 local PickupItem = C.PickupContainerItem or PickupContainerItem
+-- Sur WoW Forever, ces deux fonctions n'existent plus qu'en version espace de noms.
+local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local CoinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
 
 local function GetSlotInfo(bag, slot)
     if C.GetContainerItemInfo then
@@ -228,7 +231,7 @@ function Refresh()
             row.icon:SetTexture(entry.icon)
             row.count:SetText(entry.count > 1 and entry.count or "")
             row.name:SetText(entry.link)
-            row.value:SetText(GetCoinTextureString(entry.value))
+            row.value:SetText(CoinText(entry.value))
             row:Show()
         else
             row:Hide()
