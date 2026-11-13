@@ -3,8 +3,11 @@
      butin et liste les 5 piles de plus faible valeur de vos sacs. Un clic sur une ligne jette
      la pile (avec confirmation à partir de la qualité Inhabituelle).
 
-     Valeur d'une pile = prix de vente au marchand × nombre d'objets.
-     Les objets sans prix de vente (objets de quête, Pierre de foyer…) ne sont pas proposés.
+     Valeur d'une pile = meilleur prix unitaire × nombre d'objets. Le meilleur prix est le plus
+     haut entre le prix de vente au marchand et le prix à l'hôtel des ventes relevé par
+     Auctionator (s'il est installé et a déjà scanné l'objet). On prend le plus haut parce
+     qu'un objet qui se vend mal à l'HV peut toujours partir chez le marchand.
+     Les objets sans aucun prix (objets de quête, Pierre de foyer…) ne sont pas proposés.
      Seuls les sacs ordinaires comptent : une place libre dans une giberne ou un sac
      de profession ne permet pas de ramasser n'importe quel objet.
 ]]
@@ -12,11 +15,12 @@ local ADDON, ns = ...
 
 local MAX_ROWS = 5
 local ROW_HEIGHT = 22
-local WIDTH = 260
+local WIDTH = 300
 
 local L = {
     title = "Sacs pleins",
     hint = "Clic : jeter la pile",
+    ahTag = "|cff8fb3ffHV|r",
     empty = "Aucun objet à jeter",
     confirm = "Jeter %s ?",
     usage = "/sacplein : afficher la liste • /sacplein reset : replacer la fenêtre",
@@ -25,6 +29,7 @@ if GetLocale() ~= "frFR" then
     L = {
         title = "Bags full",
         hint = "Click: delete the stack",
+        ahTag = "|cff8fb3ffAH|r",
         empty = "Nothing to delete",
         confirm = "Delete %s?",
         usage = "/sacplein: show the list • /sacplein reset: reset the window position",
@@ -41,6 +46,14 @@ local PickupItem = C.PickupContainerItem or PickupContainerItem
 -- Sur WoW Forever, ces deux fonctions n'existent plus qu'en version espace de noms.
 local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 local CoinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+
+-- Prix unitaire à l'HV d'après la base d'Auctionator (API publique v1), ou nil.
+local function AuctionPrice(link)
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    if not (api and api.GetAuctionPriceByItemLink) then return nil end
+    local ok, price = pcall(api.GetAuctionPriceByItemLink, ADDON, link)
+    if ok and type(price) == "number" and price > 0 then return price end
+end
 
 local function GetSlotInfo(bag, slot)
     if C.GetContainerItemInfo then
@@ -73,13 +86,16 @@ local function CheapestStacks()
         for slot = 1, GetNumSlots(bag) or 0 do
             local link, count, itemID, quality, icon, locked = GetSlotInfo(bag, slot)
             if link and itemID and not locked then
-                local sellPrice = select(11, GetItemInfo(itemID))
-                if sellPrice and sellPrice > 0 then
+                local vendor = select(11, GetItemInfo(itemID)) or 0
+                local auction = AuctionPrice(link) or 0
+                local unit = math.max(vendor, auction)
+                if unit > 0 then
                     count = count or 1
                     list[#list + 1] = {
                         bag = bag, slot = slot, link = link, itemID = itemID,
                         count = count, quality = quality or 1, icon = icon,
-                        value = sellPrice * count,
+                        value = unit * count,
+                        fromAuction = auction > vendor,
                     }
                 end
             end
@@ -231,7 +247,8 @@ function Refresh()
             row.icon:SetTexture(entry.icon)
             row.count:SetText(entry.count > 1 and entry.count or "")
             row.name:SetText(entry.link)
-            row.value:SetText(CoinText(entry.value))
+            local coins = CoinText(entry.value)
+            row.value:SetText(entry.fromAuction and (L.ahTag .. " " .. coins) or coins)
             row:Show()
         else
             row:Hide()
