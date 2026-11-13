@@ -20,6 +20,7 @@ local WIDTH = 360
 local L = {
     title = "Sacs pleins",
     hint = "Clic : jeter la pile",
+    legend = "Marchand  ·  HV",
     empty = "Aucun objet à jeter",
     confirm = "Jeter %s ?",
     usage = "/sacplein : afficher la liste • /sacplein reset : replacer la fenêtre",
@@ -28,6 +29,7 @@ if GetLocale() ~= "frFR" then
     L = {
         title = "Bags full",
         hint = "Click: delete the stack",
+        legend = "Vendor  ·  AH",
         empty = "Nothing to delete",
         confirm = "Delete %s?",
         usage = "/sacplein: show the list • /sacplein reset: reset the window position",
@@ -137,6 +139,10 @@ close:SetPoint("TOPRIGHT", 2, 2)
 local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 hint:SetPoint("BOTTOMLEFT", 12, 9)
 hint:SetText(L.hint)
+
+local legend = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+legend:SetPoint("BOTTOMRIGHT", -14, 9)
+legend:SetText(L.legend)
 
 local emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 emptyText:SetPoint("TOP", 0, -40)
