@@ -15,12 +15,11 @@ local ADDON, ns = ...
 
 local MAX_ROWS = 5
 local ROW_HEIGHT = 22
-local WIDTH = 300
+local WIDTH = 360
 
 local L = {
     title = "Sacs pleins",
     hint = "Clic : jeter la pile",
-    ahTag = "|cff8fb3ffHV|r",
     empty = "Aucun objet à jeter",
     confirm = "Jeter %s ?",
     usage = "/sacplein : afficher la liste • /sacplein reset : replacer la fenêtre",
@@ -29,7 +28,6 @@ if GetLocale() ~= "frFR" then
     L = {
         title = "Bags full",
         hint = "Click: delete the stack",
-        ahTag = "|cff8fb3ffAH|r",
         empty = "Nothing to delete",
         confirm = "Delete %s?",
         usage = "/sacplein: show the list • /sacplein reset: reset the window position",
@@ -95,7 +93,8 @@ local function CheapestStacks()
                         bag = bag, slot = slot, link = link, itemID = itemID,
                         count = count, quality = quality or 1, icon = icon,
                         value = unit * count,
-                        fromAuction = auction > vendor,
+                        vendorValue = vendor * count,
+                        auctionValue = auction * count,
                     }
                 end
             end
@@ -247,8 +246,9 @@ function Refresh()
             row.icon:SetTexture(entry.icon)
             row.count:SetText(entry.count > 1 and entry.count or "")
             row.name:SetText(entry.link)
-            local coins = CoinText(entry.value)
-            row.value:SetText(entry.fromAuction and (L.ahTag .. " " .. coins) or coins)
+            -- Marchand · HV, pour la pile entière ; un tiret quand le prix est inconnu.
+            local function Coins(v) return v > 0 and CoinText(v) or "|cff808080—|r" end
+            row.value:SetText(Coins(entry.vendorValue) .. "  ·  " .. Coins(entry.auctionValue))
             row:Show()
         else
             row:Hide()
