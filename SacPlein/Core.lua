@@ -277,16 +277,30 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("LOOT_OPENED")
 events:RegisterEvent("LOOT_CLOSED")
 events:RegisterEvent("BAG_UPDATE_DELAYED")
-events:SetScript("OnEvent", function(_, event, arg1)
+events:RegisterEvent("UI_ERROR_MESSAGE")
+
+-- Vrai entre LOOT_OPENED et LOOT_CLOSED.
+local looting = false
+
+events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON then
             SacPleinDB = SacPleinDB or {}
             events:UnregisterEvent("ADDON_LOADED")
         end
     elseif event == "LOOT_OPENED" then
+        looting = true
         if FreeGeneralSlots() == 0 then Open() end
     elseif event == "LOOT_CLOSED" then
+        looting = false
         frame:Hide()
+    elseif event == "UI_ERROR_MESSAGE" then
+        -- Il restait de la place à l'ouverture, mais pas assez pour tout le butin :
+        -- le jeu refuse un objet avec « Votre inventaire est plein ».
+        -- (arg1 = type d'erreur, arg2 = message ; on compare le message, plus stable.)
+        if looting and not frame:IsShown() and ERR_INV_FULL and (arg2 == ERR_INV_FULL or arg1 == ERR_INV_FULL) then
+            Open()
+        end
     elseif event == "BAG_UPDATE_DELAYED" then
         if frame:IsShown() then Refresh() end
     end
