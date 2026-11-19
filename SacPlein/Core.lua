@@ -7,7 +7,9 @@
      haut entre le prix de vente au marchand et le prix à l'hôtel des ventes relevé par
      Auctionator (s'il est installé et a déjà scanné l'objet). On prend le plus haut parce
      qu'un objet qui se vend mal à l'HV peut toujours partir chez le marchand.
-     Les objets sans aucun prix (objets de quête, Pierre de foyer…) ne sont pas proposés.
+     Les objets sans aucun prix (objets de quête…) ne sont pas proposés, pas plus que la
+     Pierre de foyer, ceux qu'une quête du journal demande, ni le dernier exemplaire d'un
+     outil (Silex et amadou, pioche…).
      Seuls les sacs ordinaires comptent : une place libre dans une giberne ou un sac
      de profession ne permet pas de ramasser n'importe quel objet.
 ]]
@@ -16,6 +18,28 @@ local ADDON, ns = ...
 local MAX_ROWS = 5
 local ROW_HEIGHT = 22
 local WIDTH = 360
+local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
+
+-- Objets jamais proposés.
+local NEVER = {
+    [6948] = true, -- Pierre de foyer
+}
+
+-- Outils qu'on garde tant qu'il n'en reste qu'un.
+local TOOLS = {
+    [4471] = true,  -- Silex et amadou
+    [2901] = true,  -- Pioche de mineur
+    [7005] = true,  -- Couteau à dépecer
+    [5956] = true,  -- Marteau de forgeron
+    [6219] = true,  -- Clé plate archaïque
+    [6256] = true,  -- Canne à pêche
+    [9149] = true,  -- Pierre philosophale
+    [6218] = true,  -- Bâtonnet runique en cuivre
+    [6339] = true,  -- Bâtonnet runique en argent
+    [11130] = true, -- Bâtonnet runique en or
+    [11145] = true, -- Bâtonnet runique en vrai-argent
+    [16207] = true, -- Bâtonnet runique en arcanite
+}
 
 local L = {
     title = "Sacs pleins",
@@ -79,13 +103,69 @@ local function FreeGeneralSlots()
     return free
 end
 
+-- Texte des objectifs « objet » des quêtes du journal (« Nom : 2/5 » ou « 2/5 Nom »).
+-- Un objectif rempli compte aussi : il faut encore rendre les objets.
+local function QuestObjectiveTexts()
+    local texts = {}
+    local QL = C_QuestLog or {}
+    local count = QL.GetNumQuestLogEntries and QL.GetNumQuestLogEntries()
+        or GetNumQuestLogEntries and GetNumQuestLogEntries() or 0
+    for index = 1, count do
+        local questID
+        if QL.GetInfo then
+            local info = QL.GetInfo(index)
+            questID = info and not info.isHeader and info.questID
+        elseif GetQuestLogTitle then
+            local _, _, _, isHeader, _, _, _, id = GetQuestLogTitle(index)
+            questID = not isHeader and id
+        end
+        local objectives = questID and QL.GetQuestObjectives and QL.GetQuestObjectives(questID)
+        for _, objective in ipairs(objectives or {}) do
+            if objective.type == "item" and type(objective.text) == "string" then
+                texts[#texts + 1] = objective.text
+            end
+        end
+    end
+    return texts
+end
+
+local function WantedByQuest(itemID, texts)
+    local name = GetItemInfo(itemID)
+    if not name then return false end
+    for _, text in ipairs(texts) do
+        if text:find(name, 1, true) then return true end
+    end
+    return false
+end
+
+-- Objet de quête, ou objet qui démarre une quête (le sac l'entoure d'or).
+local function IsQuestItem(bag, slot)
+    if not C.GetContainerItemQuestInfo then return false end
+    local info = C.GetContainerItemQuestInfo(bag, slot)
+    return info and (info.isQuestItem or info.questID) and true or false
+end
+
 -- Les 5 piles les moins chères, toutes sacs confondus.
 local function CheapestStacks()
+    -- Combien de chaque objet au total, pour garder le dernier outil.
+    local totals = {}
+    for bag = FIRST_BAG, LAST_BAG do
+        for slot = 1, GetNumSlots(bag) or 0 do
+            local _, count, itemID = GetSlotInfo(bag, slot)
+            if itemID then totals[itemID] = (totals[itemID] or 0) + (count or 1) end
+        end
+    end
+    local questTexts = QuestObjectiveTexts()
+
     local list = {}
     for bag = FIRST_BAG, LAST_BAG do
         for slot = 1, GetNumSlots(bag) or 0 do
             local link, count, itemID, quality, icon, locked = GetSlotInfo(bag, slot)
-            if link and itemID and not locked then
+            if link and itemID and not locked
+                and not NEVER[itemID]
+                and not (TOOLS[itemID] and totals[itemID] <= 1)
+                and not IsQuestItem(bag, slot)
+                and not WantedByQuest(itemID, questTexts) then
                 local vendor = select(11, GetItemInfo(itemID)) or 0
                 local auction = AuctionPrice(link) or 0
                 local unit = math.max(vendor, auction)
@@ -114,38 +194,80 @@ end
 ---------------------------------------------------------------------------
 -- Fenêtre
 ---------------------------------------------------------------------------
-local frame = CreateFrame("Frame", "SacPleinFrame", UIParent, "BackdropTemplate")
-frame:SetSize(WIDTH, 52 + MAX_ROWS * ROW_HEIGHT)
+-- Le même habillage que les sacs (fond, bandeau de titre, liseré doré, icône ronde) ;
+-- un simple cadre sur les clients qui n'ont pas ces modèles.
+local function NewWindow()
+    for _, template in ipairs({ "PortraitFrameFlatTemplate", "PortraitFrameTemplate" }) do
+        local ok, window = pcall(CreateFrame, "Frame", "SacPleinFrame", UIParent, template)
+        if ok and window then return window, true end
+    end
+    local window = CreateFrame("Frame", "SacPleinFrame", UIParent, "BackdropTemplate")
+    window:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    return window, false
+end
+
+local frame, chrome = NewWindow()
+-- Avec l'habillage, l'aide passe dans une bande sous le bandeau, et les lignes en dessous.
+local ROWS_TOP = chrome and -54 or -28
+frame:SetSize(WIDTH, (chrome and 62 or 52) + MAX_ROWS * ROW_HEIGHT)
 frame:SetFrameStrata("DIALOG")
 frame:SetClampedToScreen(true)
 frame:SetMovable(true)
 frame:EnableMouse(true)
 frame:RegisterForDrag("LeftButton")
-frame:SetBackdrop({
-    bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
-    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-    tile = true, tileSize = 16, edgeSize = 16,
-    insets = { left = 4, right = 4, top = 4, bottom = 4 },
-})
 frame:Hide()
 
-local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-title:SetPoint("TOPLEFT", 12, -10)
-title:SetText(L.title)
-
-local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-close:SetPoint("TOPRIGHT", 2, 2)
+local function SetIcon(window, icon)
+    if window.SetPortraitToAsset and pcall(window.SetPortraitToAsset, window, icon) then return end
+    local portrait = window.PortraitContainer and window.PortraitContainer.portrait or window.portrait
+    if not portrait then return end
+    portrait:SetTexture(icon)
+    -- Les icônes sont carrées : on les découpe au rond du cadre.
+    if portrait.AddMaskTexture and window.CreateMaskTexture then
+        local mask = window:CreateMaskTexture()
+        mask:SetAllPoints(portrait)
+        mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        portrait:AddMaskTexture(mask)
+    end
+end
 
 local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-hint:SetPoint("BOTTOMLEFT", 12, 9)
 hint:SetText(L.hint)
-
 local legend = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-legend:SetPoint("BOTTOMRIGHT", -14, 9)
 legend:SetText(L.legend)
 
+if chrome then
+    -- Petit cadre rond et petite icône, réglés comme le sac (ContainerFrame_OnLoad).
+    if NineSliceUtil and NineSliceUtil.ApplyLayoutByName and frame.NineSlice then
+        pcall(NineSliceUtil.ApplyLayoutByName, frame.NineSlice, "HeldBagLayout")
+    end
+    if frame.SetPortraitTextureSizeAndOffset then pcall(frame.SetPortraitTextureSizeAndOffset, frame, 36, -4, 1) end
+    if frame.SetTitleOffsets then pcall(frame.SetTitleOffsets, frame, 35) end
+    SetIcon(frame, ICON)
+    if frame.SetTitle then
+        frame:SetTitle(L.title)
+    elseif frame.TitleContainer and frame.TitleContainer.TitleText then
+        frame.TitleContainer.TitleText:SetText(L.title)
+    end
+    hint:SetPoint("TOPLEFT", 14, -36)
+    legend:SetPoint("TOPRIGHT", -14, -36)
+else
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 12, -10)
+    title:SetText(L.title)
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+    hint:SetPoint("BOTTOMLEFT", 12, 9)
+    legend:SetPoint("BOTTOMRIGHT", -14, 9)
+end
+
 local emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-emptyText:SetPoint("TOP", 0, -40)
+emptyText:SetPoint("TOP", 0, ROWS_TOP - 12)
 emptyText:SetText(L.empty)
 
 local function SavePosition()
@@ -159,11 +281,24 @@ frame:SetScript("OnDragStop", function(self)
     SavePosition()
 end)
 
--- Position : celle que le joueur a choisie, sinon à droite de la fenêtre de butin.
+-- La fenêtre du sac à dos ouverte (sacs combinés, ou sac à dos seul), ou nil.
+local function OpenBagWindow()
+    local combined = ContainerFrameCombinedBags
+    if combined and combined:IsShown() then return combined end
+    local backpack = ContainerFrame1
+    if backpack and backpack:IsShown() then return backpack end
+end
+
+-- Position : collée à gauche du sac s'il est ouvert, sinon celle que le joueur a choisie,
+-- sinon à droite de la fenêtre de butin.
 local function Place()
     frame:ClearAllPoints()
     local pos = SacPleinDB and SacPleinDB.pos
-    if pos then
+    local bagWindow = OpenBagWindow()
+    if bagWindow then
+        -- L'écart laisse la place à l'icône ronde du sac, qui déborde à gauche.
+        frame:SetPoint("TOPRIGHT", bagWindow, "TOPLEFT", -14, 0)
+    elseif pos then
         frame:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
     elseif LootFrame and LootFrame:IsShown() then
         frame:SetPoint("TOPLEFT", LootFrame, "TOPRIGHT", 4, 0)
@@ -203,7 +338,7 @@ local rows = {}
 for i = 1, MAX_ROWS do
     local row = CreateFrame("Button", nil, frame)
     row:SetSize(WIDTH - 20, ROW_HEIGHT)
-    row:SetPoint("TOPLEFT", 10, -28 - (i - 1) * ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", 10, ROWS_TOP - (i - 1) * ROW_HEIGHT)
     row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
@@ -267,6 +402,15 @@ local function Open()
     Place()
     Refresh()
     frame:Show()
+end
+
+-- Le sac s'ouvre ou se ferme pendant que la fenêtre est affichée : on la recolle.
+for _, bagWindow in ipairs({ ContainerFrameCombinedBags, ContainerFrame1 }) do
+    if bagWindow and bagWindow.HookScript then
+        local function Follow() if frame:IsShown() then Place() end end
+        bagWindow:HookScript("OnShow", Follow)
+        bagWindow:HookScript("OnHide", Follow)
+    end
 end
 
 ---------------------------------------------------------------------------

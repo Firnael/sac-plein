@@ -6,6 +6,6 @@
 ## Version: 1.0.0
 ## SavedVariables: SacPleinDB
 ## OptionalDeps: Auctionator
-## IconTexture: Interface\Icons\INV_Misc_Bag_07
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
 
 Core.lua
