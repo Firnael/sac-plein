@@ -103,6 +103,40 @@ local function FreeGeneralSlots()
     return free
 end
 
+-- Place restante dans les piles déjà entamées de cet objet, tous sacs ordinaires confondus.
+local function StackRoom(itemID)
+    local maxStack = select(8, GetItemInfo(itemID)) or 1
+    if maxStack <= 1 then return 0 end
+    local room = 0
+    for bag = FIRST_BAG, LAST_BAG do
+        local _, family = GetNumFreeSlots(bag)
+        if family == 0 then
+            for slot = 1, GetNumSlots(bag) or 0 do
+                local _, count, id = GetSlotInfo(bag, slot)
+                if id == itemID then room = room + math.max(0, maxStack - (count or 1)) end
+            end
+        end
+    end
+    return room
+end
+
+local LOOT_ITEM = Enum and Enum.LootSlotType and Enum.LootSlotType.Item or LOOT_SLOT_ITEM or 1
+
+-- Vrai si la fenêtre de butin contient encore un objet qui ne rentre pas dans les sacs.
+-- Si le dernier objet a pris la dernière place, il n'est plus dans le butin : rien ne bloque.
+local function LootBlocked()
+    if FreeGeneralSlots() > 0 then return false end
+    for i = 1, (GetNumLootItems and GetNumLootItems() or 0) do
+        if GetLootSlotType(i) == LOOT_ITEM then
+            local link = GetLootSlotLink(i)
+            local itemID = link and tonumber(link:match("item:(%d+)"))
+            local quantity = select(3, GetLootSlotInfo(i)) or 1
+            if not itemID or StackRoom(itemID) < quantity then return true end
+        end
+    end
+    return false
+end
+
 -- Texte des objectifs « objet » des quêtes du journal (« Nom : 2/5 » ou « 2/5 Nom »).
 -- Un objectif rempli compte aussi : il faut encore rendre les objets.
 local function QuestObjectiveTexts()
@@ -289,19 +323,20 @@ local function OpenBagWindow()
     if backpack and backpack:IsShown() then return backpack end
 end
 
--- Position : collée à gauche du sac s'il est ouvert, sinon celle que le joueur a choisie,
--- sinon à droite de la fenêtre de butin.
+-- Position : collée à droite de la fenêtre de butin si elle est ouverte, sinon à gauche du
+-- sac s'il est ouvert, sinon celle que le joueur a choisie.
 local function Place()
     frame:ClearAllPoints()
     local pos = SacPleinDB and SacPleinDB.pos
     local bagWindow = OpenBagWindow()
-    if bagWindow then
+    if LootFrame and LootFrame:IsShown() then
+        -- L'écart laisse la place à notre icône ronde, qui déborde à gauche.
+        frame:SetPoint("TOPLEFT", LootFrame, "TOPRIGHT", 16, 0)
+    elseif bagWindow then
         -- L'écart laisse la place à l'icône ronde du sac, qui déborde à gauche.
         frame:SetPoint("TOPRIGHT", bagWindow, "TOPLEFT", -14, 0)
     elseif pos then
         frame:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
-    elseif LootFrame and LootFrame:IsShown() then
-        frame:SetPoint("TOPLEFT", LootFrame, "TOPRIGHT", 4, 0)
     else
         frame:SetPoint("CENTER", UIParent, "CENTER", 200, 0)
     end
@@ -434,7 +469,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
     elseif event == "LOOT_OPENED" then
         looting = true
-        if FreeGeneralSlots() == 0 then Open() end
+        if LootBlocked() then Open() end
     elseif event == "LOOT_CLOSED" then
         looting = false
         frame:Hide()
