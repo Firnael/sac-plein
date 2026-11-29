@@ -8,7 +8,8 @@
      Auctionator (s'il est installé et a déjà scanné l'objet). On prend le plus haut parce
      qu'un objet qui se vend mal à l'HV peut toujours partir chez le marchand.
      Les objets sans aucun prix (objets de quête…) ne sont pas proposés, pas plus que la
-     Pierre de foyer, ceux qu'une quête du journal demande, ni le dernier exemplaire d'un
+     Pierre de foyer, les coffres et autres objets à ouvrir (verrouillés ou non), ceux qu'une
+     quête du journal demande, ni le dernier exemplaire d'un
      outil (Silex et amadou, pioche…).
      Seuls les sacs ordinaires comptent : une place libre dans une giberne ou un sac
      de profession ne permet pas de ramasser n'importe quel objet.
@@ -83,12 +84,57 @@ local function GetSlotInfo(bag, slot)
     if C.GetContainerItemInfo then
         local info = C.GetContainerItemInfo(bag, slot)
         if info then
-            return info.hyperlink, info.stackCount, info.itemID, info.quality, info.iconFileID, info.isLocked
+            return info.hyperlink, info.stackCount, info.itemID, info.quality, info.iconFileID, info.isLocked,
+                info.hasLoot
         end
         return nil
     end
-    local icon, count, locked, quality, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
-    return link, count, itemID, quality, icon, locked
+    local icon, count, locked, quality, _, lootable, link, _, _, itemID = GetContainerItemInfo(bag, slot)
+    return link, count, itemID, quality, icon, locked, lootable
+end
+
+-- Coffres, boîtes et autres objets à ouvrir : jamais proposés. Ils valent 1 pc chez le marchand
+-- mais peuvent contenir bien plus. Aucune classe d'objet ne les distingue ; leur infobulle dit
+-- « <Clic droit pour ouvrir> » (ITEM_OPENABLE) ou « Verrouillé » (LOCKED) pour un coffre à
+-- crocheter, dans la langue du client. Le sac le signale aussi (hasLoot) pour ceux qu'on peut
+-- ouvrir tout de suite. Réponse gardée par objet : l'infobulle d'un objet ne change pas.
+local scanTip
+local openable = {}
+
+local function TooltipSaysOpenable(itemID)
+    if not (ITEM_OPENABLE or LOCKED) then return false end
+    local get = C_TooltipInfo and C_TooltipInfo.GetItemByID
+    if get then
+        local ok, data = pcall(get, itemID)
+        if not (ok and type(data) == "table" and type(data.lines) == "table") then return nil end
+        for _, line in ipairs(data.lines) do
+            if line.leftText == ITEM_OPENABLE or line.leftText == LOCKED then return true end
+        end
+        return false
+    end
+    if not scanTip then
+        scanTip = CreateFrame("GameTooltip", "SacPleinScanTip", nil, "GameTooltipTemplate")
+    end
+    scanTip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    scanTip:ClearLines()
+    if not pcall(scanTip.SetHyperlink, scanTip, "item:" .. itemID) then return nil end
+    local n, found = scanTip:NumLines(), false
+    for i = 1, n do
+        local fs = _G["SacPleinScanTipTextLeft" .. i]
+        local text = fs and fs:GetText()
+        if text == ITEM_OPENABLE or text == LOCKED then found = true; break end
+    end
+    scanTip:Hide()
+    if n == 0 then return nil end   -- objet pas encore connu du client : on redemandera
+    return found
+end
+
+local function IsContainer(itemID, hasLoot)
+    if hasLoot then return true end
+    if openable[itemID] == nil then
+        openable[itemID] = TooltipSaysOpenable(itemID)
+    end
+    return openable[itemID] ~= false   -- dans le doute (infobulle pas prête), on garde l'objet
 end
 
 local FIRST_BAG, LAST_BAG = 0, NUM_BAG_SLOTS or 4
@@ -194,9 +240,10 @@ local function CheapestStacks()
     local list = {}
     for bag = FIRST_BAG, LAST_BAG do
         for slot = 1, GetNumSlots(bag) or 0 do
-            local link, count, itemID, quality, icon, locked = GetSlotInfo(bag, slot)
+            local link, count, itemID, quality, icon, locked, hasLoot = GetSlotInfo(bag, slot)
             if link and itemID and not locked
                 and not NEVER[itemID]
+                and not IsContainer(itemID, hasLoot)
                 and not (TOOLS[itemID] and totals[itemID] <= 1)
                 and not IsQuestItem(bag, slot)
                 and not WantedByQuest(itemID, questTexts) then
