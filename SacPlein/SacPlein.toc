@@ -7,6 +7,6 @@
 ## X-License: MIT
 ## SavedVariables: SacPleinDB
 ## OptionalDeps: Auctionator
-## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## IconTexture: Interface\AddOns\SacPlein\Media\Logo
 
 Core.lua

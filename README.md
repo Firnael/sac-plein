@@ -1,3 +1,5 @@
+<img src="logo.png" alt="" width="96" align="right">
+
 # Sac Plein
 
 Addon WoW Forever : tu lootes avec les sacs pleins, une petite fenêtre s'ouvre à côté du butin et
