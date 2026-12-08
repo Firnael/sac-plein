@@ -2,8 +2,9 @@
 ## Title: |cffffd100Sac|rPlein
 ## Notes: When you loot with full bags, lists the 5 lowest-value stacks in your bags so you can delete one.
 ## Notes-frFR: Quand vous lootez avec les sacs pleins, liste les 5 piles de plus faible valeur de vos sacs pour en jeter une.
-## Author: aburlot
 ## Version: 1.0.0
+## Author: Audron
+## X-License: MIT
 ## SavedVariables: SacPleinDB
 ## OptionalDeps: Auctionator
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
