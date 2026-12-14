@@ -1,13 +1,14 @@
 --[[ SacPlein — WoW Forever
      Vous lootez, vos sacs sont pleins : une petite fenêtre s'ouvre à côté de la fenêtre de
-     butin et liste les 5 piles de plus faible valeur de vos sacs. Un clic sur une ligne jette
-     la pile (avec confirmation à partir de la qualité Inhabituelle).
+     butin et liste les 5 piles de plus faible valeur de vos sacs. Un double-clic sur une
+     ligne jette la pile (avec confirmation à partir de la qualité Inhabituelle), un clic droit
+     ignore l'objet : il n'est plus jamais proposé.
 
      Valeur d'une pile = meilleur prix unitaire × nombre d'objets. Le meilleur prix est le plus
      haut entre le prix de vente au marchand et le prix à l'hôtel des ventes relevé par
      Auctionator (s'il est installé et a déjà scanné l'objet). On prend le plus haut parce
      qu'un objet qui se vend mal à l'HV peut toujours partir chez le marchand.
-     Les objets sans aucun prix (objets de quête…) ne sont pas proposés, pas plus que la
+     Les objets sans aucun prix ne sont pas proposés, pas plus que les objets de quête, la
      Pierre de foyer, les coffres et autres objets à ouvrir (verrouillés ou non), ceux qu'une
      quête du journal demande, ni le dernier exemplaire d'un
      outil (Silex et amadou, pioche…).
@@ -19,6 +20,9 @@ local ADDON, ns = ...
 local MAX_ROWS = 5
 local ROW_HEIGHT = 22
 local WIDTH = 360
+local IGNORED_ROWS = 8 -- lignes visibles dans la fenêtre des objets ignorés
+local IGNORED_WIDTH = 300
+local DOUBLE_CLICK = 0.4 -- secondes entre les deux clics
 local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
 
 -- Objets jamais proposés.
@@ -44,20 +48,34 @@ local TOOLS = {
 
 local L = {
     title = "Sacs pleins",
-    hint = "Clic : jeter la pile",
+    hint = "Double-clic : jeter  ·  Clic droit : ignorer",
+    ignoredNotice = "Ignoré !",
     legend = "Marchand  ·  HV",
     empty = "Aucun objet à jeter",
     confirm = "Jeter %s ?",
-    usage = "/sacplein : afficher la liste • /sacplein reset : replacer la fenêtre",
+    ignored = "%s ne sera plus proposé. Pour annuler : /sacplein ignore",
+    restored = "%s peut de nouveau être proposé.",
+    ignoredTitle = "Objets ignorés",
+    ignoredHint = "Clic : proposer de nouveau",
+    ignoredEmpty = "Aucun objet ignoré",
+    usage = "/sacplein : afficher la liste • /sacplein reset : replacer la fenêtre"
+        .. " • /sacplein ignore : objets ignorés • /sacplein ignore [lien] : ignorer un objet ou annuler",
 }
 if GetLocale() ~= "frFR" then
     L = {
         title = "Bags full",
-        hint = "Click: delete the stack",
+        hint = "Double-click: delete  ·  Right-click: ignore",
+        ignoredNotice = "Ignored!",
         legend = "Vendor  ·  AH",
         empty = "Nothing to delete",
         confirm = "Delete %s?",
-        usage = "/sacplein: show the list • /sacplein reset: reset the window position",
+        ignored = "%s will no longer be offered. To undo: /sacplein ignore",
+        restored = "%s can be offered again.",
+        ignoredTitle = "Ignored items",
+        ignoredHint = "Click: offer again",
+        ignoredEmpty = "No ignored items",
+        usage = "/sacplein: show the list • /sacplein reset: reset the window position"
+            .. " • /sacplein ignore: ignored items • /sacplein ignore [link]: ignore an item, or undo",
     }
 end
 
@@ -68,8 +86,9 @@ local C = C_Container or {}
 local GetNumSlots = C.GetContainerNumSlots or GetContainerNumSlots
 local GetNumFreeSlots = C.GetContainerNumFreeSlots or GetContainerNumFreeSlots
 local PickupItem = C.PickupContainerItem or PickupContainerItem
--- Sur WoW Forever, ces deux fonctions n'existent plus qu'en version espace de noms.
+-- Sur WoW Forever, ces fonctions n'existent plus qu'en version espace de noms.
 local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local GetItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 local CoinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
 
 -- Prix unitaire à l'HV d'après la base d'Auctionator (API publique v1), ou nil.
@@ -218,8 +237,13 @@ local function WantedByQuest(itemID, texts)
     return false
 end
 
+local QUEST_CLASS = Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12
+
 -- Objet de quête, ou objet qui démarre une quête (le sac l'entoure d'or).
-local function IsQuestItem(bag, slot)
+-- Le sac ne signale pas tous les objets de quête : certains ne sont pas liés, et Auctionator
+-- leur connaît alors un prix (Draco-Incarcinatrix 900…). D'où le test de la classe d'objet.
+local function IsQuestItem(bag, slot, itemID)
+    if select(6, GetItemInfoInstant(itemID)) == QUEST_CLASS then return true end
     if not C.GetContainerItemQuestInfo then return false end
     local info = C.GetContainerItemQuestInfo(bag, slot)
     return info and (info.isQuestItem or info.questID) and true or false
@@ -243,9 +267,10 @@ local function CheapestStacks()
             local link, count, itemID, quality, icon, locked, hasLoot = GetSlotInfo(bag, slot)
             if link and itemID and not locked
                 and not NEVER[itemID]
+                and not SacPleinDB.ignored[itemID]
                 and not IsContainer(itemID, hasLoot)
                 and not (TOOLS[itemID] and totals[itemID] <= 1)
-                and not IsQuestItem(bag, slot)
+                and not IsQuestItem(bag, slot, itemID)
                 and not WantedByQuest(itemID, questTexts) then
                 local vendor = select(11, GetItemInfo(itemID)) or 0
                 local auction = AuctionPrice(link) or 0
@@ -277,12 +302,12 @@ end
 ---------------------------------------------------------------------------
 -- Le même habillage que les sacs (fond, bandeau de titre, liseré doré, icône ronde) ;
 -- un simple cadre sur les clients qui n'ont pas ces modèles.
-local function NewWindow()
+local function NewBareWindow(name)
     for _, template in ipairs({ "PortraitFrameFlatTemplate", "PortraitFrameTemplate" }) do
-        local ok, window = pcall(CreateFrame, "Frame", "SacPleinFrame", UIParent, template)
+        local ok, window = pcall(CreateFrame, "Frame", name, UIParent, template)
         if ok and window then return window, true end
     end
-    local window = CreateFrame("Frame", "SacPleinFrame", UIParent, "BackdropTemplate")
+    local window = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
     window:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -291,17 +316,6 @@ local function NewWindow()
     })
     return window, false
 end
-
-local frame, chrome = NewWindow()
--- Avec l'habillage, l'aide passe dans une bande sous le bandeau, et les lignes en dessous.
-local ROWS_TOP = chrome and -54 or -28
-frame:SetSize(WIDTH, (chrome and 62 or 52) + MAX_ROWS * ROW_HEIGHT)
-frame:SetFrameStrata("DIALOG")
-frame:SetClampedToScreen(true)
-frame:SetMovable(true)
-frame:EnableMouse(true)
-frame:RegisterForDrag("LeftButton")
-frame:Hide()
 
 local function SetIcon(window, icon)
     if window.SetPortraitToAsset and pcall(window.SetPortraitToAsset, window, icon) then return end
@@ -317,33 +331,58 @@ local function SetIcon(window, icon)
     end
 end
 
-local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-hint:SetText(L.hint)
+-- Fenêtre déplaçable de `rowCount` lignes, avec titre, icône et aide. Renvoie la fenêtre, la
+-- hauteur où commencent les lignes, et vrai si elle a l'habillage des sacs.
+local function NewWindow(name, title, hintText, width, rowCount)
+    local window, chrome = NewBareWindow(name)
+    window:SetSize(width, (chrome and 62 or 52) + rowCount * ROW_HEIGHT)
+    window:SetFrameStrata("DIALOG")
+    window:SetToplevel(true)
+    window:SetClampedToScreen(true)
+    window:SetMovable(true)
+    window:EnableMouse(true)
+    window:RegisterForDrag("LeftButton")
+    window:SetScript("OnDragStart", window.StartMoving)
+    window:SetScript("OnDragStop", window.StopMovingOrSizing)
+    window:Hide()
+
+    local hint = window:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetText(hintText)
+    if chrome then
+        -- Petit cadre rond et petite icône, réglés comme le sac (ContainerFrame_OnLoad).
+        if NineSliceUtil and NineSliceUtil.ApplyLayoutByName and window.NineSlice then
+            pcall(NineSliceUtil.ApplyLayoutByName, window.NineSlice, "HeldBagLayout")
+        end
+        if window.SetPortraitTextureSizeAndOffset then
+            pcall(window.SetPortraitTextureSizeAndOffset, window, 36, -4, 1)
+        end
+        if window.SetTitleOffsets then pcall(window.SetTitleOffsets, window, 35) end
+        SetIcon(window, ICON)
+        if window.SetTitle then
+            window:SetTitle(title)
+        elseif window.TitleContainer and window.TitleContainer.TitleText then
+            window.TitleContainer.TitleText:SetText(title)
+        end
+        hint:SetPoint("TOPLEFT", 14, -36)
+    else
+        local titleText = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        titleText:SetPoint("TOPLEFT", 12, -10)
+        titleText:SetText(title)
+        local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", 2, 2)
+        hint:SetPoint("BOTTOMLEFT", 12, 9)
+    end
+    -- Avec l'habillage, l'aide passe dans une bande sous le bandeau, et les lignes en dessous.
+    return window, chrome and -54 or -28, chrome
+end
+
+local frame, ROWS_TOP, chrome = NewWindow("SacPleinFrame", L.title, L.hint, WIDTH, MAX_ROWS)
+
 local legend = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 legend:SetText(L.legend)
-
 if chrome then
-    -- Petit cadre rond et petite icône, réglés comme le sac (ContainerFrame_OnLoad).
-    if NineSliceUtil and NineSliceUtil.ApplyLayoutByName and frame.NineSlice then
-        pcall(NineSliceUtil.ApplyLayoutByName, frame.NineSlice, "HeldBagLayout")
-    end
-    if frame.SetPortraitTextureSizeAndOffset then pcall(frame.SetPortraitTextureSizeAndOffset, frame, 36, -4, 1) end
-    if frame.SetTitleOffsets then pcall(frame.SetTitleOffsets, frame, 35) end
-    SetIcon(frame, ICON)
-    if frame.SetTitle then
-        frame:SetTitle(L.title)
-    elseif frame.TitleContainer and frame.TitleContainer.TitleText then
-        frame.TitleContainer.TitleText:SetText(L.title)
-    end
-    hint:SetPoint("TOPLEFT", 14, -36)
     legend:SetPoint("TOPRIGHT", -14, -36)
 else
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", 12, -10)
-    title:SetText(L.title)
-    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 2, 2)
-    hint:SetPoint("BOTTOMLEFT", 12, 9)
     legend:SetPoint("BOTTOMRIGHT", -14, 9)
 end
 
@@ -356,7 +395,6 @@ local function SavePosition()
     SacPleinDB.pos = { point, relPoint, x, y }
 end
 
-frame:SetScript("OnDragStart", frame.StartMoving)
 frame:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
     SavePosition()
@@ -389,7 +427,7 @@ local function Place()
     end
 end
 
-local Refresh
+local Refresh, RefreshIgnored
 
 local function DeleteStack(entry)
     -- La pile a pu bouger ou changer depuis l'affichage : on revérifie avant de jeter.
@@ -405,6 +443,24 @@ local function DeleteStack(entry)
     end
 end
 
+local function Print(text)
+    print("|cffffd100SacPlein|r " .. text)
+end
+
+-- Ignore l'objet, ou le propose de nouveau s'il était déjà ignoré.
+local function ToggleIgnored(itemID, link)
+    local ignored = SacPleinDB.ignored
+    ignored[itemID] = not ignored[itemID] or nil
+    Print((ignored[itemID] and L.ignored or L.restored):format(link))
+    if frame:IsShown() then Refresh() end
+    RefreshIgnored()
+end
+
+-- Lien de l'objet, ou son numéro tant que le client ne le connaît pas.
+local function ItemLink(itemID)
+    return select(2, GetItemInfo(itemID)) or ("item:" .. itemID)
+end
+
 StaticPopupDialogs["SACPLEIN_CONFIRM_DELETE"] = {
     text = L.confirm,
     button1 = YES,
@@ -415,6 +471,53 @@ StaticPopupDialogs["SACPLEIN_CONFIRM_DELETE"] = {
     hideOnEscape = true,
     preferredIndex = 3,
 }
+
+-- « Ignoré ! » s'affiche un instant sur la ligne cliquée, puis s'efface.
+local notice = CreateFrame("Frame", nil, frame)
+notice:SetFrameLevel(frame:GetFrameLevel() + 20)
+notice:Hide()
+notice.bg = notice:CreateTexture(nil, "BACKGROUND")
+notice.bg:SetAllPoints()
+notice.bg:SetColorTexture(0, 0, 0, 0.9)
+notice.text = notice:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+notice.text:SetPoint("CENTER")
+notice.text:SetText(L.ignoredNotice)
+notice:SetSize(notice.text:GetStringWidth() + 24, ROW_HEIGHT)
+notice.fade = notice:CreateAnimationGroup()
+local fadeOut = notice.fade:CreateAnimation("Alpha")
+fadeOut:SetFromAlpha(1)
+fadeOut:SetToAlpha(0)
+fadeOut:SetStartDelay(0.7)
+fadeOut:SetDuration(0.4)
+notice.fade:SetScript("OnFinished", function() notice:Hide() end)
+-- Fenêtre fermée en plein fondu : rien ne doit réapparaître à la prochaine ouverture.
+notice:SetScript("OnHide", function(self)
+    self.fade:Stop()
+    self:Hide()
+end)
+
+local function ShowIgnoredNotice(row)
+    notice.fade:Stop()
+    notice:ClearAllPoints()
+    notice:SetPoint("CENTER", row)
+    notice:Show()
+    notice.fade:Play()
+end
+
+-- Vrai au deuxième clic rapproché sur la même pile. On ne se fie pas à OnDoubleClick : si la
+-- liste bouge entre les deux clics, le second tomberait sur un autre objet et le jetterait.
+local lastClick = {}
+local function IsDoubleClick(entry)
+    local now = GetTime()
+    local double = lastClick.time and now - lastClick.time <= DOUBLE_CLICK
+        and lastClick.bag == entry.bag and lastClick.slot == entry.slot and lastClick.link == entry.link
+    if double then
+        lastClick.time = nil
+    else
+        lastClick.time, lastClick.bag, lastClick.slot, lastClick.link = now, entry.bag, entry.slot, entry.link
+    end
+    return double
+end
 
 local rows = {}
 for i = 1, MAX_ROWS do
@@ -440,17 +543,27 @@ for i = 1, MAX_ROWS do
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
 
-    row:SetScript("OnEnter", function(self)
+    local function ShowTooltip(self)
         if not self.entry then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetBagItem(self.entry.bag, self.entry.slot)
         GameTooltip:Show()
-    end)
+    end
+    row:SetScript("OnEnter", ShowTooltip)
     row:SetScript("OnLeave", GameTooltip_Hide)
-    row:SetScript("OnClick", function(self)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnClick", function(self, button)
         local entry = self.entry
         if not entry then return end
-        if entry.quality >= 2 then
+        if button == "RightButton" then
+            ToggleIgnored(entry.itemID, entry.link)
+            ShowIgnoredNotice(self)
+            -- Un autre objet a pris la place sous la souris : l'infobulle doit suivre.
+            GameTooltip:Hide()
+            ShowTooltip(self)
+        elseif not IsDoubleClick(entry) then
+            return
+        elseif entry.quality >= 2 then
             StaticPopup_Show("SACPLEIN_CONFIRM_DELETE", entry.link, nil, entry)
         else
             DeleteStack(entry)
@@ -480,6 +593,96 @@ function Refresh()
     emptyText:SetShown(#list == 0)
 end
 
+---------------------------------------------------------------------------
+-- Fenêtre des objets ignorés : un clic sur un objet le retire de la liste.
+---------------------------------------------------------------------------
+local ignoredFrame, IGNORED_TOP =
+    NewWindow("SacPleinIgnoredFrame", L.ignoredTitle, L.ignoredHint, IGNORED_WIDTH, IGNORED_ROWS)
+ignoredFrame:SetPoint("CENTER", UIParent, "CENTER", -180, 0)
+tinsert(UISpecialFrames, "SacPleinIgnoredFrame") -- Échap la ferme
+
+local ignoredEmpty = ignoredFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+ignoredEmpty:SetPoint("TOP", 0, IGNORED_TOP - 12)
+ignoredEmpty:SetText(L.ignoredEmpty)
+
+local scroll = CreateFrame("ScrollFrame", "SacPleinIgnoredScroll", ignoredFrame, "UIPanelScrollFrameTemplate")
+scroll:SetPoint("TOPLEFT", 10, IGNORED_TOP)
+scroll:SetSize(IGNORED_WIDTH - 44, IGNORED_ROWS * ROW_HEIGHT) -- la barre de défilement est à droite
+local scrollBar = scroll.ScrollBar or SacPleinIgnoredScrollScrollBar
+local content = CreateFrame("Frame", nil, scroll)
+content:SetSize(IGNORED_WIDTH - 44, 1)
+scroll:SetScrollChild(content)
+
+local ignoredRows = {}
+local function IgnoredRow(i)
+    if ignoredRows[i] then return ignoredRows[i] end
+    local row = CreateFrame("Button", nil, content)
+    row:SetSize(IGNORED_WIDTH - 44, ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(ROW_HEIGHT - 2, ROW_HEIGHT - 2)
+    row.icon:SetPoint("LEFT", 2, 0)
+
+    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+    row.name:SetPoint("RIGHT", -4, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+
+    local function ShowTooltip(self)
+        if not self.itemID then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetHyperlink("item:" .. self.itemID)
+        GameTooltip:Show()
+    end
+    row:SetScript("OnEnter", ShowTooltip)
+    row:SetScript("OnLeave", GameTooltip_Hide)
+    row:SetScript("OnClick", function(self)
+        if not self.itemID then return end
+        ToggleIgnored(self.itemID, ItemLink(self.itemID))
+        -- Un autre objet a pris la place sous la souris : l'infobulle doit suivre.
+        GameTooltip:Hide()
+        ShowTooltip(self)
+    end)
+
+    ignoredRows[i] = row
+    return row
+end
+
+function RefreshIgnored()
+    if not ignoredFrame:IsShown() then return end
+    local list = {}
+    for itemID in pairs(SacPleinDB.ignored) do
+        -- Nom inconnu du client : GetItemInfo le demande, GET_ITEM_INFO_RECEIVED rafraîchira.
+        list[#list + 1] = { itemID = itemID, name = GetItemInfo(itemID) or "" }
+    end
+    table.sort(list, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.itemID < b.itemID
+    end)
+    for i = 1, math.max(#list, #ignoredRows) do
+        local row, entry = IgnoredRow(i), list[i]
+        row.itemID = entry and entry.itemID
+        if entry then
+            row.icon:SetTexture((select(5, GetItemInfoInstant(entry.itemID))))
+            row.name:SetText(ItemLink(entry.itemID))
+        end
+        row:SetShown(entry ~= nil)
+    end
+    content:SetHeight(math.max(1, #list * ROW_HEIGHT))
+    local overflow = math.max(0, #list - IGNORED_ROWS) * ROW_HEIGHT
+    if scroll:GetVerticalScroll() > overflow then scroll:SetVerticalScroll(overflow) end
+    if scrollBar then scrollBar:SetShown(overflow > 0) end
+    ignoredEmpty:SetShown(#list == 0)
+end
+
+local function ToggleIgnoredWindow()
+    ignoredFrame:SetShown(not ignoredFrame:IsShown())
+    RefreshIgnored()
+end
+
 local function Open()
     Place()
     Refresh()
@@ -504,6 +707,7 @@ events:RegisterEvent("LOOT_OPENED")
 events:RegisterEvent("LOOT_CLOSED")
 events:RegisterEvent("BAG_UPDATE_DELAYED")
 events:RegisterEvent("UI_ERROR_MESSAGE")
+events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 
 -- Vrai entre LOOT_OPENED et LOOT_CLOSED.
 local looting = false
@@ -512,6 +716,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON then
             SacPleinDB = SacPleinDB or {}
+            SacPleinDB.ignored = SacPleinDB.ignored or {}
             events:UnregisterEvent("ADDON_LOADED")
         end
     elseif event == "LOOT_OPENED" then
@@ -529,6 +734,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
     elseif event == "BAG_UPDATE_DELAYED" then
         if frame:IsShown() then Refresh() end
+    elseif event == "GET_ITEM_INFO_RECEIVED" then
+        if SacPleinDB and SacPleinDB.ignored and SacPleinDB.ignored[arg1] then RefreshIgnored() end
     end
 end)
 
@@ -540,7 +747,12 @@ SlashCmdList.SACPLEIN = function(msg)
         if frame:IsShown() then Place() end
     elseif msg == "" then
         if frame:IsShown() then frame:Hide() else Open() end
+    elseif msg == "ignore" then
+        ToggleIgnoredWindow()
+    elseif msg:match("^ignore%s.*item:%d+") then
+        local itemID = tonumber(msg:match("item:(%d+)"))
+        ToggleIgnored(itemID, ItemLink(itemID))
     else
-        print("|cffffd100SacPlein|r " .. L.usage)
+        Print(L.usage)
     end
 end
