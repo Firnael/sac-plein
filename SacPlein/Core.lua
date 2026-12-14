@@ -12,6 +12,8 @@
      Pierre de foyer, les coffres et autres objets à ouvrir (verrouillés ou non), ceux qu'une
      quête du journal demande, ni le dernier exemplaire d'un
      outil (Silex et amadou, pioche…).
+     Avec l'addon « Ça sert ce truc ? », ce qui sert encore au personnage (quête, recette, outil…)
+     n'est pas proposé, et chaque ligne dit ce que vaut l'objet pour lui.
      Seuls les sacs ordinaires comptent : une place libre dans une giberne ou un sac
      de profession ne permet pas de ramasser n'importe quel objet.
 ]]
@@ -19,6 +21,9 @@ local ADDON, ns = ...
 
 local MAX_ROWS = 5
 local ROW_HEIGHT = 22
+-- « Ça sert ce truc ? » se charge avant nous (OptionalDeps) ; ses raisons prennent une 2e ligne.
+local HAS_VERDICTS = CaSertCeTruc ~= nil and CaSertCeTruc.Verdict ~= nil
+local STACK_HEIGHT = HAS_VERDICTS and 34 or ROW_HEIGHT
 local WIDTH = 360
 local IGNORED_ROWS = 8 -- lignes visibles dans la fenêtre des objets ignorés
 local IGNORED_WIDTH = 300
@@ -52,6 +57,7 @@ local L = {
     ignoredNotice = "Ignoré !",
     legend = "Marchand  ·  HV",
     empty = "Aucun objet à jeter",
+    allUseful = "Rien à jeter : tout ce qui a un prix vous sert encore",
     confirm = "Jeter %s ?",
     ignored = "%s ne sera plus proposé. Pour annuler : /sacplein ignore",
     restored = "%s peut de nouveau être proposé.",
@@ -68,6 +74,7 @@ if GetLocale() ~= "frFR" then
         ignoredNotice = "Ignored!",
         legend = "Vendor  ·  AH",
         empty = "Nothing to delete",
+        allUseful = "Nothing to delete: everything with a price still has a use",
         confirm = "Delete %s?",
         ignored = "%s will no longer be offered. To undo: /sacplein ignore",
         restored = "%s can be offered again.",
@@ -249,7 +256,16 @@ local function IsQuestItem(bag, slot, itemID)
     return info and (info.isQuestItem or info.questID) and true or false
 end
 
--- Les 5 piles les moins chères, toutes sacs confondus.
+-- L'avis de « Ça sert ce truc ? » sur une pile, ou nil (addon absent, ou pas encore prêt).
+local function Verdict(entry)
+    if not HAS_VERDICTS then return nil end
+    local info = C.GetContainerItemInfo and C.GetContainerItemInfo(entry.bag, entry.slot)
+    local ok, verdict = pcall(CaSertCeTruc.Verdict, entry.itemID, type(info) == "table" and info.isBound or false)
+    return ok and verdict or nil
+end
+
+-- Les 5 piles les moins chères, tous sacs confondus, sans celles qui servent encore. Renvoie
+-- aussi le nombre de piles écartées pour cette raison.
 local function CheapestStacks()
     -- Combien de chaque objet au total, pour garder le dernier outil.
     local totals = {}
@@ -293,8 +309,25 @@ local function CheapestStacks()
         if a.quality ~= b.quality then return a.quality < b.quality end
         return a.count < b.count
     end)
-    for i = #list, MAX_ROWS + 1, -1 do list[i] = nil end
-    return list
+    local cheapest, useful = {}, 0
+    for _, entry in ipairs(list) do
+        if #cheapest == MAX_ROWS then break end
+        entry.verdict = Verdict(entry)
+        if entry.verdict and entry.verdict.status == "keep" then
+            useful = useful + 1
+        else
+            entry.rank = #cheapest + 1
+            cheapest[entry.rank] = entry
+        end
+    end
+    -- L'inutile en premier, mais seulement parmi les 5 moins chères : un objet inutile à ce
+    -- personnage peut se vendre très cher.
+    local function Useless(entry) return entry.verdict ~= nil and entry.verdict.status == "useless" end
+    table.sort(cheapest, function(a, b)
+        if Useless(a) ~= Useless(b) then return Useless(a) end
+        return a.rank < b.rank
+    end)
+    return cheapest, useful
 end
 
 ---------------------------------------------------------------------------
@@ -331,11 +364,11 @@ local function SetIcon(window, icon)
     end
 end
 
--- Fenêtre déplaçable de `rowCount` lignes, avec titre, icône et aide. Renvoie la fenêtre, la
+-- Fenêtre déplaçable avec `rowsHeight` de hauteur pour les lignes, avec titre, icône et aide. Renvoie la fenêtre, la
 -- hauteur où commencent les lignes, et vrai si elle a l'habillage des sacs.
-local function NewWindow(name, title, hintText, width, rowCount)
+local function NewWindow(name, title, hintText, width, rowsHeight)
     local window, chrome = NewBareWindow(name)
-    window:SetSize(width, (chrome and 62 or 52) + rowCount * ROW_HEIGHT)
+    window:SetSize(width, (chrome and 62 or 52) + rowsHeight)
     window:SetFrameStrata("DIALOG")
     window:SetToplevel(true)
     window:SetClampedToScreen(true)
@@ -376,7 +409,7 @@ local function NewWindow(name, title, hintText, width, rowCount)
     return window, chrome and -54 or -28, chrome
 end
 
-local frame, ROWS_TOP, chrome = NewWindow("SacPleinFrame", L.title, L.hint, WIDTH, MAX_ROWS)
+local frame, ROWS_TOP, chrome = NewWindow("SacPleinFrame", L.title, L.hint, WIDTH, MAX_ROWS * STACK_HEIGHT)
 
 local legend = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 legend:SetText(L.legend)
@@ -388,7 +421,6 @@ end
 
 local emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 emptyText:SetPoint("TOP", 0, ROWS_TOP - 12)
-emptyText:SetText(L.empty)
 
 local function SavePosition()
     local point, _, relPoint, x, y = frame:GetPoint(1)
@@ -522,26 +554,29 @@ end
 local rows = {}
 for i = 1, MAX_ROWS do
     local row = CreateFrame("Button", nil, frame)
-    row:SetSize(WIDTH - 20, ROW_HEIGHT)
-    row:SetPoint("TOPLEFT", 10, ROWS_TOP - (i - 1) * ROW_HEIGHT)
+    row:SetSize(WIDTH - 20, STACK_HEIGHT)
+    row:SetPoint("TOPLEFT", 10, ROWS_TOP - (i - 1) * STACK_HEIGHT)
     row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(ROW_HEIGHT - 2, ROW_HEIGHT - 2)
+    row.icon:SetSize(STACK_HEIGHT - 4, STACK_HEIGHT - 4)
     row.icon:SetPoint("LEFT", 2, 0)
 
     row.count = row:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
     row.count:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", 1, -1)
 
     row.value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.value:SetPoint("RIGHT", -4, 0)
     row.value:SetJustifyH("RIGHT")
 
     row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-    row.name:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
+
+    row.reason = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.reason:SetPoint("LEFT", row.icon, "RIGHT", 6, -8)
+    row.reason:SetPoint("RIGHT", -4, -8)
+    row.reason:SetJustifyH("LEFT")
+    row.reason:SetWordWrap(false)
 
     local function ShowTooltip(self)
         if not self.entry then return end
@@ -573,8 +608,24 @@ for i = 1, MAX_ROWS do
     rows[i] = row
 end
 
+-- La raison sous le nom ; sans raison, le nom et le prix sont centrés sur la ligne.
+local function ShowReason(row, verdict)
+    local text = verdict and verdict.text
+    if text then
+        if verdict.icon then text = ("|T%s:12|t %s"):format(verdict.icon, text) end
+        row.reason:SetTextColor(verdict.r, verdict.g, verdict.b)
+    end
+    row.reason:SetText(text or "")
+    local y = text and 8 or 0
+    row.value:ClearAllPoints()
+    row.value:SetPoint("RIGHT", -4, y)
+    row.name:ClearAllPoints()
+    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, y)
+    row.name:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
+end
+
 function Refresh()
-    local list = CheapestStacks()
+    local list, useful = CheapestStacks()
     for i, row in ipairs(rows) do
         local entry = list[i]
         row.entry = entry
@@ -585,11 +636,13 @@ function Refresh()
             -- Marchand · HV, pour la pile entière ; un tiret quand le prix est inconnu.
             local function Coins(v) return v > 0 and CoinText(v) or "|cff808080—|r" end
             row.value:SetText(Coins(entry.vendorValue) .. "  ·  " .. Coins(entry.auctionValue))
+            ShowReason(row, entry.verdict)
             row:Show()
         else
             row:Hide()
         end
     end
+    emptyText:SetText(useful > 0 and L.allUseful or L.empty)
     emptyText:SetShown(#list == 0)
 end
 
@@ -597,7 +650,7 @@ end
 -- Fenêtre des objets ignorés : un clic sur un objet le retire de la liste.
 ---------------------------------------------------------------------------
 local ignoredFrame, IGNORED_TOP =
-    NewWindow("SacPleinIgnoredFrame", L.ignoredTitle, L.ignoredHint, IGNORED_WIDTH, IGNORED_ROWS)
+    NewWindow("SacPleinIgnoredFrame", L.ignoredTitle, L.ignoredHint, IGNORED_WIDTH, IGNORED_ROWS * ROW_HEIGHT)
 ignoredFrame:SetPoint("CENTER", UIParent, "CENTER", -180, 0)
 tinsert(UISpecialFrames, "SacPleinIgnoredFrame") -- Échap la ferme
 

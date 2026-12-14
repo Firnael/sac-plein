@@ -16,12 +16,19 @@ ignore l'objet.
 - **Jamais proposés** : objets sans prix, objets de quête, Pierre de foyer, coffres et objets à ouvrir,
   objets demandés par une quête du journal, dernier exemplaire d'un outil (Silex et amadou,
   pioche, couteau à dépecer…).
+- **Avec « Ça sert ce truc ? »** : ce qui te sert encore (quête en cours ou à venir, recette,
+  outil…) n'est pas proposé, et chaque ligne dit pourquoi l'objet est là. Parmi les 5 piles, celles
+  jugées inutiles passent en premier.
 - Seuls les sacs ordinaires comptent : une place dans un sac de métier ne sert pas à ramasser
   n'importe quoi.
 
 ## Prérequis
 
-Aucun. **Auctionator** (optionnel) ajoute le prix à l'hôtel des ventes.
+Aucun. Deux addons optionnels :
+
+- **Auctionator** ajoute le prix à l'hôtel des ventes.
+- **[Ça sert ce truc ?](https://github.com/Firnael/ca-sert-ce-truc)** écarte les objets qui te
+  servent encore.
 
 ## Installation
 

@@ -6,7 +6,7 @@
 ## Author: Audron
 ## X-License: MIT
 ## SavedVariables: SacPleinDB
-## OptionalDeps: Auctionator
+## OptionalDeps: Auctionator, CaSertCeTruc
 ## IconTexture: Interface\AddOns\SacPlein\Media\Logo
 
 Core.lua
